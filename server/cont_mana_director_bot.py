@@ -171,6 +171,7 @@ async def fetch_report(command, prefs):
         mcp_client._conn_spec(mcp_connection()), REPORTS[command], args), timeout=25)
     if isinstance(result, str):
         if result.startswith("ERROR:"):
+            LOG.error("Cont Mana report %s failed: %s", command, result[:300])
             raise RuntimeError("Cont Mana report failed")
         try:
             result = json.loads(result)

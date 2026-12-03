@@ -25814,6 +25814,8 @@ def restart_telegram():
         _TG_BOT.stop()
         _TG_BOT = None
     _TG_SESS.clear()   # xoá mọi phiên hội thoại cũ khi khởi động lại bot
+    if os.getenv("JAVIS_DISABLE_TELEGRAM", "").strip().lower() in ("1", "true", "yes"):
+        return False
     if t.get("enabled") and t.get("token"):
         # `_tg_owner_*`: the shared turn and commands, plus talking to an agent (`@<agent>`, /agent).
         _TG_BOT = TelegramBot(t["token"], t.get("chat_id", ""), _tg_owner_answer, _tg_owner_command, _tg_callback,

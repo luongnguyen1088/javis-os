@@ -1460,7 +1460,8 @@ async def discover_all(mode="full", vault_root=None, include_plugins=True, inclu
     _sid_ctx = getattr(coding_ctx_cua_phien, "session_id", "") if workspace_root else ""
     key = (mode, str(vault_root or ""), bool(include_plugins), bool(include_ambient),
            bool(force_lazy), lang, bool(staging), _ten_goc(workspace_root), _quyen_ctx, bool(for_bot),
-           str(_sid_ctx or ""))
+           str(_sid_ctx or ""), bool(os.getenv("CONT_MANA_MCP_URL", "").strip()
+                                      and os.getenv("CONT_MANA_MCP_TOKEN", "").strip()))
     from improvement_task_skill_scope import current, ScopeUnavailable
     task_scope = current(vault_root or '')
     cache = task_scope._hub_cache if task_scope is not None else _cache
@@ -1497,6 +1498,10 @@ async def discover_all(mode="full", vault_root=None, include_plugins=True, inclu
     # thường xuyên, và mỗi lần trượt trên loop là mọi request khác của dashboard phải chờ
     # (chủ repo 23/09: đổi trợ lý giữa lúc Gemini đang chạy thì màn hình đứng yên).
     conns = await asyncio.to_thread(mcp_store.resolved, enabled_only=True)
+    if (not for_bot and os.getenv("CONT_MANA_MCP_URL", "").strip()
+            and os.getenv("CONT_MANA_MCP_TOKEN", "").strip()):
+        from cont_mana_director_bot import mcp_connection
+        conns = [c for c in conns if c.get("id") != "cont-mana-exec"] + [mcp_connection()]
     bo_qua = set()
     raw_tools, raw_route = await mcp_client.discover_resolved(conns, bo_qua=bo_qua)
 
@@ -1612,7 +1617,9 @@ def registry_inventory(mode="full", vault_root=None, include_plugins=True, inclu
         key = ((mode or 'full').strip().lower(), str(vault_root or ''), bool(include_plugins),
             bool(include_ambient), bool(force_lazy), lang, bool(staging), _ten_goc(workspace_root),
             getattr(coding_ctx_cua_phien, 'permission_mode', '') or '', False,
-            str((getattr(coding_ctx_cua_phien, 'session_id', '') if workspace_root else '') or ''))
+            str((getattr(coding_ctx_cua_phien, 'session_id', '') if workspace_root else '') or ''),
+            bool(os.getenv("CONT_MANA_MCP_URL", "").strip()
+                 and os.getenv("CONT_MANA_MCP_TOKEN", "").strip()))
         ent = task_scope._hub_cache.get(key) or {}
         if ent.get('epoch') != _cache_epoch:
             ent = {}

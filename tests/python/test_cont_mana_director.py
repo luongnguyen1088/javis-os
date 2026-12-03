@@ -134,6 +134,47 @@ def catalog(monkeypatch):
     return discovered, allowed_call
 
 
+@pytest.mark.parametrize("for_bot", [False, True])
+@pytest.mark.parametrize("missing", ["CONT_MANA_MCP_URL", "CONT_MANA_MCP_TOKEN"])
+def test_unscoped_cont_mana_discovery_and_cache(for_bot, missing, catalog, monkeypatch):
+    discovered, _ = catalog
+    monkeypatch.setattr(mcp_hub, "_cache", {})
+    monkeypatch.setattr(mcp_hub.mcp_store, "resolved", lambda **kw: [])
+    monkeypatch.setattr(mcp_hub, "_builtin_tools", lambda *a, **kw: ([], {}))
+    monkeypatch.setattr(mcp_hub, "_apply_lazy", lambda tools, route, *a, **kw: (tools, route))
+    monkeypatch.setattr(mcp_hub.mcp_catalog, "get", lambda cid: {})
+    monkeypatch.setattr(mcp_hub.mcp_catalog, "classify", lambda *a: "read")
+    monkeypatch.setitem(__import__("sys").modules, "plugins_host", SimpleNamespace(
+        plugin_tools=lambda *a: ([], {}), has_tool_hooks=lambda *a: False))
+    monkeypatch.setenv("CONT_MANA_MCP_URL", "https://example.invalid/mcp")
+    monkeypatch.setenv("CONT_MANA_MCP_TOKEN", "fake-mcp")
+    monkeypatch.setenv(missing, "   ")
+    assert scope.current.get() is None
+    assert run(mcp_hub.discover_all("full", for_bot=for_bot)) == ([], {})
+    monkeypatch.setenv(missing, "https://example.invalid/mcp" if missing.endswith("URL") else "fake-mcp")
+    tools, route = run(mcp_hub.discover_all("full", for_bot=for_bot))
+    expected = [] if for_bot else ["cont-mana-exec__report"]
+    assert [t["fn"] for t in tools] == expected
+    assert list(route) == expected
+    if not for_bot:
+        conn = route[expected[0]]["conn"]
+        assert conn["namespace"] == "cont_mana_exec"
+        assert conn["label"] == "Container Á Châu (Cont Mana)"
+        # An Owner cache entry cannot be reused by an ordinary chatbot.
+        assert run(mcp_hub.discover_all("full", for_bot=True)) == ([], {})
+        monkeypatch.setattr(mcp_hub.mcp_store, "resolved", lambda **kw: [
+            {"id": "cont-mana-exec", "url": "stale"},
+            {"id": "cont-mana-exec", "url": "duplicate"}])
+        _, refreshed = run(mcp_hub.discover_all("full", force_refresh=True))
+        assert refreshed[expected[0]]["conn"] == conn
+        assert discovered[-1] == ["cont-mana-exec"]
+        monkeypatch.setattr(mcp_hub.mcp_store, "resolved", lambda **kw: [])
+    else:
+        assert discovered == [[], []]
+    monkeypatch.setenv(missing, "")
+    assert run(mcp_hub.discover_all("full", for_bot=for_bot)) == ([], {})
+
+
 def test_prediscovery_and_inprocess_calls(catalog):
     async def check():
         with scope.bind(["cont-mana-exec"]):

@@ -94,7 +94,7 @@ def mcp_connection():
     if not url or not token:
         raise ValueError("Cont Mana MCP URL and token are required")
     return {"id": "cont-mana-exec", "namespace": "cont_mana_exec", "connector_id": "custom",
-            "label": "cont-mana-exec", "transport": "http", "url": url,
+            "label": "Container Á Châu (Cont Mana)", "transport": "http", "url": url,
             "headers": {"Authorization": "Bearer " + token}, "perm": "full"}
 
 

@@ -42,6 +42,7 @@ _CONFIG_LOCK = Lock()
 _CONFIG_CACHE: dict | None = None
 _CONFIG_PATH: Path | None = None
 _LOG = logging.getLogger(__name__)
+_TELEGRAM_ALERT_TASKS = set()
 _METHODS = {"TIEN_MAT": "💵 Tiền mặt", "CHUYEN_KHOAN": "💳 Chuyển khoản"}
 _FIELDS = (
     ("categoryName", "Danh mục"),
@@ -350,6 +351,13 @@ async def cont_mana_thuchi_hook(request: Request):
             raise ValueError("groupName must be a string")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # Independent background delivery; never await Telegram on the Zalo delivery path.
+    import asyncio
+    import cont_mana_director_bot
+    task = asyncio.create_task(cont_mana_director_bot.large_transaction(dict(data)))
+    _TELEGRAM_ALERT_TASKS.add(task)
+    task.add_done_callback(_TELEGRAM_ALERT_TASKS.discard)
 
     kind, method = _transaction_fields(data)
     reason = ""

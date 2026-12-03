@@ -182,7 +182,13 @@ def md_to_mdv2(text: str) -> str:
 class TelegramBot(HangLuot):
     def __init__(self, token, chat_id, answer_fn, command_fn=None, callback_fn=None,
                  download_dir=None, commands=None, precheck_fn=None, event_fn=None,
-                 giau_trang_thai=False, stt_fn=None):
+                 giau_trang_thai=False, stt_fn=None, *, director_shared=False,
+                 director_answer_fn=None, director_reset_fn=None):
+        self.director_shared = director_shared
+        self.director_answer_fn = director_answer_fn
+        self.director_reset_fn = director_reset_fn
+        self._director_locks = {}
+        self._director_tasks = set()
         self.token = token
         # Giấu MỌI tin trạng thái/kỹ thuật của Javis, để cuộc trò chuyện đọc như người thật.
         # Bot của CHỦ để False (chủ cần thấy "đang gọi công cụ…", cần lệnh /stop); bot chuyên
@@ -249,6 +255,71 @@ class TelegramBot(HangLuot):
         self._lan_hoi_danh_tinh = 0.0
         # Menu lệnh "/" đẩy lên Telegram hỏng thì cũng phải có chỗ nói ra. Xem `_day_menu_lenh`.
         self.loi_menu_lenh = ""
+
+    def _director_role(self, chat: str, uid: str) -> tuple[bool, bool, bool]:
+        is_director_1on1 = False
+        if getattr(self, "director_shared", False):
+            import cont_mana_director_bot as director
+            is_director_1on1 = bool(uid) and chat == uid and uid in director.whitelist()
+        is_owner = (chat in self.chat_ids) if self.chat_ids else (not is_director_1on1)
+        return is_owner, is_director_1on1 and not is_owner, is_director_1on1
+
+    def _spawn_director_turn(self, client, chat, uid, text):
+        task = asyncio.create_task(self._handle_director_turn(client, chat, uid, text))
+        self._director_tasks.add(task)
+        task.add_done_callback(self._director_tasks.discard)
+
+    async def _handle_director_turn(self, client, chat: str, uid: str, text: str):
+        async with self._director_locks.setdefault(uid, asyncio.Lock()):
+            giu = asyncio.create_task(self._giu_typing(client, chat))
+            try:
+                reply = "⚠️ Chưa lấy được dữ liệu Cont Mana. Anh/chị vui lòng thử lại."
+                if self.director_answer_fn:
+                    try:
+                        reply = await self.director_answer_fn(uid, text)
+                    except Exception as exc:
+                        print(f"[telegram director] {type(exc).__name__}: {exc}", file=sys.stderr)
+                await self._send(client, chat, reply)
+            finally:
+                giu.cancel()
+                await asyncio.gather(giu, return_exceptions=True)
+
+    async def _route_shared_director(self, client, chat, uid, msg, director_only):
+        """Return True only when the isolated director route consumed this message."""
+        import cont_mana_director_bot as director
+        text = (msg.get("text") or "").strip()
+        if not text:
+            if director_only:
+                await self._send(client, chat, "ℹ️ Hiện bot hỗ trợ tin nhắn chữ và nút bấm /menu. Anh/chị nhắn câu hỏi trực tiếp nhé.")
+            return director_only
+        if not text.startswith("/"):
+            if director_only:
+                self._spawn_director_turn(client, chat, uid, text)
+            return director_only
+        parts = text.split(None, 1)
+        cmd_name = parts[0].split("@", 1)[0].lstrip("/").lower()
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        if director_only and cmd_name == "reset":
+            # Serialize reset with queued turns so an old answer cannot restore cleared history.
+            async with self._director_locks.setdefault(uid, asyncio.Lock()):
+                if callable(self.director_reset_fn):
+                    result = self.director_reset_fn(uid)
+                    if asyncio.iscoroutine(result):
+                        await result
+            await self._send(client, chat, "🔄 Đã reset hội thoại (chỉ phiên của bạn).")
+            return True
+        commands = director.SHARED_DIRECTOR_COMMANDS if director_only else director.SHARED_OWNER_COMMANDS
+        if cmd_name == "cm" and arg:
+            self._spawn_director_turn(client, chat, uid, arg)
+            return True
+        if cmd_name == "cm" or cmd_name in commands:
+            res = await director.handle(uid, "/menu" if cmd_name == "cm" else "/" + cmd_name)
+            if res:
+                await self._send(client, chat, res["text"], res.get("reply_markup"))
+            return True
+        if director_only:
+            await self._send(client, chat, "🏢 Trợ lý Ban Giám đốc Container Á Châu\nAnh/chị bấm /menu để chọn báo cáo hoặc đặt câu hỏi trực tiếp nhé.", director.keyboard(director.MENU))
+        return director_only
 
     def _url(self, method):
         return TG_API.format(token=self.token, method=method)
@@ -881,9 +952,26 @@ class TelegramBot(HangLuot):
                         # Tin dịch vụ đi TRƯỚC whitelist: "bot vừa bị thả vào nhóm nào" là
                         # chuyện phải biết kể cả (nhất là) khi nhóm đó chưa được cho phép.
                         await self._bao_su_kien(msg)
-                        if self.chat_ids and chat not in self.chat_ids:
+                        uid = str((msg.get("from") or {}).get("id", ""))
+                        is_owner, is_director_only, is_director_1on1 = self._director_role(chat, uid)
+                        if not is_owner and not is_director_only:
                             await self._send(client, chat, "Bạn không có quyền dùng bot Javis này.")
                             continue
+                        if is_director_only or (is_owner and is_director_1on1):
+                            if await self._route_shared_director(client, chat, uid, msg, is_director_only):
+                                continue
+                        if getattr(self, "director_bot", False):
+                            import cont_mana_director_bot as director
+                            uid = str((msg.get("from") or {}).get("id", ""))
+                            if uid not in director.whitelist() or chat != uid:
+                                continue
+                            command = (msg.get("text") or "").strip().split(" ", 1)[0]
+                            # Conversation reset belongs to command_fn, which owns the bot session.
+                            if command.startswith("/") and command.split("@", 1)[0] != "/reset":
+                                result = await director.handle(uid, command)
+                                if result:
+                                    await self._send(client, chat, result["text"], result.get("reply_markup"))
+                                    continue
                         text = (msg.get("text") or "").strip()
                         if not text:
                             # tin không có chữ → ảnh/file đính kèm. Caption có thể là LỆNH
@@ -914,14 +1002,24 @@ class TelegramBot(HangLuot):
         msg = cq.get("message") or {}
         chat = str((msg.get("chat") or {}).get("id", ""))
         mid = msg.get("message_id")
-        if self.chat_ids and chat not in self.chat_ids:
+        uid = str((cq.get("from") or {}).get("id", ""))
+        is_owner, is_director_only, is_director_1on1 = TelegramBot._director_role(self, chat, uid)
+        if not is_owner and not is_director_only:
             try:
                 await client.post(self._url("answerCallbackQuery"),
                                   json={"callback_query_id": cq_id, "text": "Không có quyền"})
             except Exception:
                 pass
             return
-        res = await self.callback_fn(data, chat) if self.callback_fn else None
+        if is_director_only or (is_owner and is_director_1on1 and data.startswith("cm:")):
+            import cont_mana_director_bot as director
+            res = await director.handle(uid, data) if data.startswith("cm:") else {"alert": "Access denied"}
+        elif getattr(self, "director_bot", False):
+            import cont_mana_director_bot as director
+            uid = str((cq.get("from") or {}).get("id", ""))
+            res = await director.handle(uid, data) if chat == uid else {"alert": "Access denied"}
+        else:
+            res = await self.callback_fn(data, chat) if self.callback_fn else None
         # luôn answer để Telegram tắt vòng xoay; alert hiện toast nếu có
         try:
             await client.post(self._url("answerCallbackQuery"),
@@ -951,6 +1049,8 @@ class TelegramBot(HangLuot):
         for t in list(self._current.values()):
             if t and not t.done():
                 t.cancel()
+        for task in self._director_tasks:
+            task.cancel()
         self._current.clear()
         self._cho.clear()
         if self._task:

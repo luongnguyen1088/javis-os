@@ -1242,6 +1242,11 @@ async def discover_resolved(conns, bo_qua=None):
 
 async def call_route(route, fn, arguments):
     """Gọi 1 tool theo fn. Entry: {"call"} (hub bọc sẵn) | {"spec","tool"} (pool) | {"server","tool"} (legacy)."""
+    import chatbot_scope
+    if chatbot_scope.current.get() is not None:
+        entry = route.get(fn) or {}
+        if not entry.get("conn") or not chatbot_scope.permits(entry["conn"]):
+            return "ERROR: MCP scope denied"
     ent = route.get(fn)
     if not ent:
         return f"ERROR: tool '{fn}' không tồn tại"

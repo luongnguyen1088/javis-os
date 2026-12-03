@@ -1310,6 +1310,11 @@ async def openai_compat_stream(api_key, model, messages, reasoning="off"):
 
 async def openai_compat_chat_with_mcp(api_key, model, messages, reasoning, mcp_tools, mcp_route):
     """Endpoint OpenAI-compatible tự khai + vòng tool-calling MCP (model phải biết gọi tool)."""
+    import chatbot_scope
+    if chatbot_scope.current.get() is not None:
+        mcp_route = {k: v for k, v in mcp_route.items()
+                     if v.get("conn") and chatbot_scope.permits(v["conn"])}
+        mcp_tools = [t for t in mcp_tools if t["fn"] in mcp_route]
     url = openai_compat_url()
     if not url:
         yield {"type": "error", "content": _c("Chưa đặt Base URL cho OpenAI Compatible trong trang Models.", "No Base URL set for OpenAI Compatible on the Models page.")}

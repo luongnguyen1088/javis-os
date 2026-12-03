@@ -138,7 +138,7 @@ BI_LIEN_TIEP_DE_GOI = 2
 _deps: Dict[str, Callable] = {}
 
 
-def wire(*, answer, brain_root, read_agent, session_probe=None, session_undo=None, notify=None, transcribe=None):
+def wire(*, answer, brain_root, read_agent, session_probe=None, session_undo=None, notify=None, transcribe=None, session_reset=None):
     """main.py cấp ba thứ: lõi một lượt, đường tới brain, và cách đọc file Agent.
 
     `session_probe(key) -> (sid, số tin lịch sử RAM)` và `session_undo(key, giữ)` chỉ cho BẢN NHÁP ở Hộp thư (0.65.5): lấy phiên
@@ -157,6 +157,7 @@ def wire(*, answer, brain_root, read_agent, session_probe=None, session_undo=Non
     _deps["read_agent"] = read_agent
     _deps["session_probe"] = session_probe
     _deps["session_undo"] = session_undo
+    _deps["session_reset"] = session_reset
 
 
 # ============================================================
@@ -757,6 +758,8 @@ async def plugin_context(cfg: dict, meta: dict, kenh: str, aid: str, trial: bool
     "" when no plugin listens (the common case: the prompt stays byte-for-byte the same) or when anything
     fails (a plugin never costs a reply). `trial`: the "Try bot" turn, which carries the synthetic try
     sender (TRY_USER_ID / TRY_CHAT_ID), the same stand-in it uses for every other per-sender check."""
+    if cfg.get("allowed_mcp_ids") is not None:
+        return ""
     try:
         import plugins_host
         import turn_context
@@ -1396,6 +1399,11 @@ def _make_command_fn(bot_cfg: dict):
 
     async def _cmd_goc(cmd, arg, chat, meta=None):
         c = (cmd or "").lstrip("/").lower()
+        if c == "reset" and bot_cfg.get("allowed_mcp_ids") is not None:
+            reset = _deps.get("session_reset")
+            if reset:
+                reset(f"bot:{bot_cfg['id']}:{chat}")
+                return {"reply": "\U0001f504 \u0110\u00e3 reset h\u1ed9i tho\u1ea1i (ch\u1ec9 phi\u00ean c\u1ee7a b\u1ea1n)."}
         if c in ("start", "help"):
             # KHÔNG gắn "của cửa hàng" vào sau tên bot. Bot tên "Coach kỷ luật" mà Javis tự nối
             # thành "Coach kỷ luật của cửa hàng" là áp nghề bán hàng cho một Agent huấn luyện -
@@ -2447,6 +2455,11 @@ def start_bot(bot_id: str) -> tuple[bool, str]:
             **chung,
         )
         tb.account_id = aid
+        if kenh == "telegram":
+            import cont_mana_director_bot as director
+            tb.director_bot = director.enabled(cfg)
+            if tb.director_bot:
+                tb.commands = director.COMMANDS
         tb.start()
         pollers[aid] = tb
     if not pollers:

@@ -237,6 +237,9 @@ def _guard(ent, fn, mode):
     connector = mcp_catalog.get(conn.get("connector_id"))
 
     async def _call(args):
+        import chatbot_scope
+        if not chatbot_scope.permits(conn):
+            return "ERROR: MCP scope denied"
         cls = mcp_catalog.classify(connector, tool, args)
         ok, why = mcp_catalog.allowed(connector, conn.get("perm"), mode, tool, args)
         gated_ask = False
@@ -264,12 +267,12 @@ def _guard(ent, fn, mode):
             return "ERROR: " + why
         t0 = time.time()
         if cls == "read":
-            result = await mcp_client.call_route({fn: {"spec": ent["spec"], "tool": tool}}, fn, args)
+            result = await mcp_client.call_route({fn: {"spec": ent["spec"], "tool": tool, "conn": conn}}, fn, args)
         else:
             # 0.238.0: a Kanban job that runs again must not send, post or order twice (once_ledger.py).
             # Outside a background job this calls straight through.
             result = await once_ledger.run(
-                fn, args, lambda a: mcp_client.call_route({fn: {"spec": ent["spec"], "tool": tool}}, fn, a))
+                fn, args, lambda a: mcp_client.call_route({fn: {"spec": ent["spec"], "tool": tool, "conn": conn}}, fn, a))
         _audit_append({"ts": datetime.now().isoformat(timespec="seconds"), "conn_id": conn["id"],
                        "connector": conn.get("connector_id"), "label": conn.get("label"),
                        "tool": tool, "mode": mode, "cls": cls,
@@ -1411,6 +1414,27 @@ async def discover_all(mode="full", vault_root=None, include_plugins=True, inclu
     workspace_root: thư mục làm việc của phiên Coding - tool FILE nhận thêm gốc đó (0.64).
         Nhận cả DANH SÁCH: một phiên gắn được nhiều thư mục từ 0.63.9.
     Nằm TRONG khoá cache vì hai phiên coding khác repo phải thấy hai danh sách route khác nhau."""
+    import chatbot_scope
+    scope = chatbot_scope.current.get()
+    if scope is not None:
+        conns = await asyncio.to_thread(mcp_store.resolved, enabled_only=True, allowed_ids=scope)
+        conns = [c for c in conns if chatbot_scope.permits(c, scope)]
+        if ("cont-mana-exec" in scope and os.getenv("CONT_MANA_MCP_URL", "").strip()
+                and os.getenv("CONT_MANA_MCP_TOKEN", "").strip()):
+            from cont_mana_director_bot import mcp_connection
+            conns = [c for c in conns if c.get("id") != "cont-mana-exec"] + [mcp_connection()]
+        specs, raw = await mcp_client.discover_resolved(conns, bo_qua=set())
+        route = {}
+        for t in specs:
+            ent = raw.get(t["fn"])
+            if ent and chatbot_scope.permits(ent["conn"], scope):
+                guarded = _guard(ent, t["fn"], mode)
+                async def call(args, _call=guarded, _conn=ent["conn"], _scope=scope):
+                    if not chatbot_scope.permits(_conn, _scope):
+                        return "ERROR: MCP scope denied"
+                    return await _call(args)
+                route[t["fn"]] = {"call": call, "conn": ent["conn"], "tool": ent["tool"]}
+        return [t for t in specs if t["fn"] in route], route
     mode = (mode or "full").strip().lower()
     # A bot at the "read_docs" level (0.80.0) gets its three document tools and NOTHING else: no
     # connection, no builtin, no plugin, no lazy tier. Returned before any of those are discovered so
@@ -1846,6 +1870,10 @@ async def _handle_one(msg, mode, include_plugins=True, include_ambient=False, va
         _, route = await discover_all(mode, vault_root=vault_root, include_plugins=include_plugins,
                                       include_ambient=include_ambient, for_bot=for_bot)
         result = str(await mcp_client.call_route(route, name, params.get("arguments") or {}))
+        import chatbot_scope
+        if chatbot_scope.current.get() is not None:
+            return {"jsonrpc": "2.0", "id": mid, "result": {
+                "content": [{"type": "text", "text": result}], "isError": result.startswith("ERROR:")}}
         ghi_chu = _ghi_chu_brain(vault_nguon, vault_root, vault_header_hong)
         if ghi_chu:
             result += "\n\n" + ghi_chu
@@ -1861,6 +1889,16 @@ async def _handle_one(msg, mode, include_plugins=True, include_ambient=False, va
 
 
 async def handle_http(request):
+    import chatbot_scope
+    auth = request.headers.get("authorization") or ""
+    scope = chatbot_scope.token_scope(auth.removeprefix("Bearer "))
+    if scope is not None:
+        with chatbot_scope.bind(scope):
+            return await tra_loi_jsonrpc(request, "full", include_plugins=False, include_ambient=False, for_bot=True)
+    return await _handle_http_unscoped(request)
+
+
+async def _handle_http_unscoped(request):
     """POST /hub/mcp - auth bằng Bearer hub_token (KHÔNG dùng session dashboard)."""
     auth = request.headers.get("authorization") or ""
     # compare_digest: /hub/mcp là endpoint public (không cookie), token là lớp auth duy nhất
@@ -1923,7 +1961,11 @@ async def tra_loi_jsonrpc(request, mode, include_plugins=True, include_ambient=F
     `chat_bridge` (tìm, đọc, gửi vào hội thoại, đọc kết quả). None (mặc định) thì không có, nên
     Claude Code, Codex và mọi engine của chính Javis không bao giờ thấy chúng.
     """
-    vault_root, vault_nguon, vault_header_hong = resolve_vault(raw_vault)
+    import chatbot_scope
+    if chatbot_scope.current.get() is not None:
+        vault_root, vault_nguon, vault_header_hong = None, "", ""
+    else:
+        vault_root, vault_nguon, vault_header_hong = resolve_vault(raw_vault)
     # "read_docs" opens documents of ONE brain, the bot's, named by the X-Javis-Vault header Javis
     # writes into the bot's config. Without a valid header `resolve_vault` would fall back to the
     # brain the owner has open, i.e. hand a stranger the owner's documents. No header, no tools.

@@ -605,6 +605,14 @@ def _co_token(b: dict) -> bool:
                for a in (b.get("accounts") or []))
 
 
+def clean_allowed_mcp_ids(value: list[str] | None) -> list[str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise ValueError("allowed_mcp_ids must be a list or null")
+    return list(dict.fromkeys(x.strip() for x in value if isinstance(x, str) and x.strip()))
+
+
 def _public(b: dict) -> dict:
     """Bản trả ra giao diện. KHÔNG bao giờ kèm token, kể cả dạng đã mã hoá."""
     out = {k: v for k, v in b.items() if k not in ("token", "token_enc")}
@@ -628,6 +636,7 @@ def _public(b: dict) -> dict:
     # None, và None rơi vào nhánh mặc định của người gọi chứ không phải nhánh mình chọn - ở đây
     # nhánh đó quyết định bot CÓ TOOL hay không, nên đoán sai một lần là cấp nhầm quyền.
     out.setdefault("muc_quyen", MUC_QUYEN_DEFAULT)
+    out["allowed_mcp_ids"] = clean_allowed_mcp_ids(b.get("allowed_mcp_ids"))
     # Cùng lý do: bot tạo trước 0.26.5 luôn là bot Telegram, và trường này lúc đó ghim cứng.
     out["channel"] = _clean_kenh(out.get("channel"))
     # Cùng lý do: bot tạo trước bản đa ngôn ngữ không có khoá này.
@@ -872,6 +881,10 @@ def create_bot(data: dict) -> tuple[Optional[str], str]:
     với người thật ngay lập tức; đó phải là một cú bấm CÓ Ý THỨC, không phải tác dụng phụ của
     việc tạo.
     """
+    try:
+        scope_ids = clean_allowed_mcp_ids(data.get("allowed_mcp_ids"))
+    except ValueError as exc:
+        return None, str(exc)
     name = _clean_name(data.get("name"))
     if not name:
         return None, localefmt.chu("Thiếu tên bot", "Missing bot name")
@@ -933,6 +946,7 @@ def create_bot(data: dict) -> tuple[Optional[str], str]:
             "reply_policy": __import__("chatbot_reply_policy").merge_config(None, data.get("reply_policy")),
             "nguon_tra_loi": (data.get("nguon_tra_loi") if data.get("nguon_tra_loi") in NGUON
                               else NGUON_DEFAULT),
+            "allowed_mcp_ids": scope_ids,
             "muc_quyen": _clean_muc(data.get("muc_quyen")) or MUC_QUYEN_DEFAULT,
             "ngon_ngu": _clean_ngon_ngu(data.get("ngon_ngu")),
             "gio_truc": gio_truc,
@@ -982,7 +996,7 @@ def _nhan_brain_cho_tk(bot: dict) -> None:
 # thêm trường mới vào bản ghi mà quên loại khỏi danh sách đen là mở một đường ghi không ai ngờ.
 # `rate_limit` (trần câu trả lời mỗi người mỗi giờ) bị gỡ ở 0.85.4: bản ghi cũ còn khoá đó thì cứ để nguyên,
 # không ai đọc nó nữa, và patch gửi khoá đó tới thì bị bỏ qua như mọi khoá lạ.
-_PATCHABLE = ("name", "icon", "groups", "people", "audience", "reply_when", "handoff_to",
+_PATCHABLE = ("allowed_mcp_ids", "name", "icon", "groups", "people", "audience", "reply_when", "handoff_to",
               "agent_slug", "agent_brain", "brain", "bot_username", "token", "enabled",
               "nguon_tra_loi", "muc_quyen", "ngon_ngu", "account_ids", "reply_policy", "gio_truc",
               "nhuong_tay_phut", "ngoai_le", "nhan_ket_ban", "skip_labels", "blocked")
@@ -993,6 +1007,11 @@ _PATCHABLE = ("name", "icon", "groups", "people", "audience", "reply_when", "han
 
 
 def update_bot(bot_id: str, patch: dict) -> tuple[bool, str]:
+    if "allowed_mcp_ids" in patch:
+        try:
+            patch = {**patch, "allowed_mcp_ids": clean_allowed_mcp_ids(patch["allowed_mcp_ids"])}
+        except ValueError as exc:
+            return False, str(exc)
     # Cùng rào với lúc tạo, và đây mới là đường hay đi hơn: bot sống nhiều tháng ở mức chỉ đọc
     # rồi một hôm được nâng lên. Thiếu rào ở đây thì cả cái gate lúc tạo thành trang trí.
     if "muc_quyen" in patch and can_xac_nhan(patch.get("muc_quyen"), patch.get("xac_nhan_rui_ro")):
@@ -1066,6 +1085,8 @@ def update_bot(bot_id: str, patch: dict) -> tuple[bool, str]:
                 elif k == "nguon_tra_loi":
                     if v in NGUON:
                         b["nguon_tra_loi"] = v
+                elif k == "allowed_mcp_ids":
+                    b[k] = clean_allowed_mcp_ids(v)
                 elif k == "muc_quyen":
                     # Giá trị lạ thì GIỮ NGUYÊN mức cũ, không rơi về mặc định: bot đang ở
                     # "Toàn quyền" mà một bản vá gõ sai chữ lại hạ nó xuống chỉ đọc thì chủ

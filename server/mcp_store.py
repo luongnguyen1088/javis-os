@@ -389,13 +389,14 @@ def set_default(cid):
     return True
 
 
-def resolved(enabled_only=True):
+def resolved(enabled_only=True, allowed_ids=None):
     """Danh sách connection ĐẦY ĐỦ (secret THẬT đã giải mã) cho hub/client nội bộ.
     TUYỆT ĐỐI không trả kết quả hàm này ra frontend.
     Mỗi phần tử: {id, connector_id, label, slug, namespace, transport, url, command, args,
     headers, env, perm, deny_tools, is_default, connector(dict catalog hoặc None)}."""
     d = _load()
-    conns = [c for c in d["connections"] if c.get("enabled") or not enabled_only]
+    conns = [c for c in d["connections"] if (c.get("enabled") or not enabled_only)
+             and (allowed_ids is None or c.get("id") in allowed_ids)]
     counts = {}
     for c in conns:
         counts[c["connector_id"]] = counts.get(c["connector_id"], 0) + 1

@@ -664,6 +664,9 @@ class ClaudeSDK:
         """(mcp_servers cho options, strict) - đọc file config (đường _apply_mcp) thành dict,
         đấu thêm plugin in-process khi KHÔNG gated. Gated fork (allowed_tools) giữ nguyên
         cô lập như CLI: chỉ file config (thường là MCP rỗng), KHÔNG plugin in-process."""
+        import chatbot_scope
+        if chatbot_scope.current.get() is not None or getattr(self, "allowed_mcp_ids", None):
+            raise PermissionError("Scoped chatbots require the restricted API engine")
         servers = None
         if self.mcp_config:
             try:

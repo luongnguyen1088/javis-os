@@ -14473,6 +14473,7 @@ async def _start_scheduler():
         chatbot_runtime.wire(answer=_tg_answer, brain_root=_brain_root,
                              read_agent=lambda b, slug: _read_md(_agents_dir(b) / f"{slug}.md"),
                              session_probe=_manual_session_probe, session_undo=_manual_session_undo,
+                             session_reset=_bot_reset_session,
                              # 0.433.0: hear what is said in a video a customer sends (same Groq key as voice messages).
                              transcribe=_stt_nghe,
                              # Lượt bot hỏng: khách không nhận gì, chủ nghe ở chuông thông báo (chủ repo 15/10/2026).
@@ -22783,6 +22784,14 @@ BOT_KHONG_TOOL = ["__javis_bot_khong_tool__"]
 # ghim đường đo, đọc stream, tính usage, cắt lịch sử) phải giống hệt nhau, nên chúng nằm ở đây
 # chứ không chép hai bản. Chép hai bản là cách chắc chắn để một hôm nào đó `usage_store.record`
 # có ở đường này mà thiếu ở đường kia - hoá đơn thiếu, và không ai nhìn ra được từ bên ngoài.
+def _bot_reset_session(key):
+    sess = _tg_session(key)
+    _tg_ngat_mach(sess)
+    sess.update(bot=[], last=None, sid=None)
+    sess["or"] = None
+    _tg_quen_sid(sess)
+
+
 def _bot_lich_su(sess):
     if sess.get("bot") is None:
         sess["bot"] = []
@@ -23283,6 +23292,29 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                             channel="telegram", bot=None, agent=None):
     """Lõi 4 nhánh engine của một lượt Telegram. Trả dict khi có câu trả lời thật,
     trả CHUỖI khi là thông báo lỗi (vỏ `_tg_answer` dựa vào đó để biết lượt nào đáng lưu)."""
+    if (bot or {}).get("allowed_mcp_ids") is not None:
+        import chatbot_scope
+        import chatbot_runtime
+        if prov != "openai-compat":
+            return "⚠️ Bot giới hạn MCP yêu cầu bộ não openai-compat (Codex Fosta)."
+        with chatbot_scope.bind(bot["allowed_mcp_ids"]):
+            tools, route = await mcp_hub.discover_all("full", for_bot=True)
+            lich_su = _bot_lich_su(sess)
+            lich_su.append({"role": "user", "content": text})
+            _bot_cat_lich_su(lich_su)
+            del lich_su[:-15]  # At most eight recent question/answer turns including this question.
+            messages = [{"role": "system", "content": chatbot_runtime.build_bot_prompt(bot)},
+                        *lich_su]
+            async def scoped_progress(message):
+                if progress:
+                    await progress(message)
+            out, errors = await _bot_doc_stream(
+                engine.openai_compat_chat_with_mcp(api_key, api_model, messages, "off", tools, route),
+                progress=scoped_progress, runtime_trace=context_runtime.current_trace(), prov=prov, api_model=api_model)
+            import cont_mana_director_bot as director
+            if out and director.enabled(bot):
+                out = director.format_mobile(out, title="").strip()
+            return _bot_ket(out, lich_su) if out else "⚠️ Không lấy được dữ liệu. Vui lòng thử lại."
     sess["last"] = text
     sess["sent"] = set()    # lượt mới → reset dedupe (endpoint /telegram/send-file add vào đây)
     reasoning = _chat_reasoning(mcfg, prov)   # 0.350.0: effort of the card this turn runs on
@@ -24246,6 +24278,7 @@ async def _tg_command(cmd, arg, chat=None, meta=None):
         # tượng, còn Grok/Antigravity giữ nguyên mạch native - /reset xong Javis vẫn nhớ y
         # nguyên, đúng thứ người dùng gõ lệnh này để thoát khỏi.
         _tg_ngat_mach(sess)
+        sess["bot"] = []
         sess["or"] = None
         sess["last"] = None
         sess["sid"] = None     # hội thoại mới → phiên mới trong kho, khỏi nối vào mạch cũ
@@ -25732,6 +25765,47 @@ async def zalo_oa_verifier_file(code: str):
     return HTMLResponse(zalo_oa_bot.verifier_html(code))
 
 
+def _tg_director_reset(uid: str):
+    _bot_reset_session(f"director:cont-mana:{uid}")
+
+
+async def _tg_director_answer(uid: str, text: str, progress=None) -> str:
+    import cont_mana_director_bot as director
+    import chatbot_scope
+    if str(uid) not in director.whitelist():
+        return "⛔ Bạn không có quyền truy cập."
+    mcfg = cfgmod.read_settings().get("model", {})
+    if not engine.openai_compat_url():
+        return "⚠️ Chưa cấu hình Base URL OpenAI Compatible (Codex Fosta) trong trang Models của Javis OS."
+    api_key = (mcfg.get("openai_compat_key") or "").strip() or "none"
+    api_model = ((os.getenv("CONT_MANA_DIRECTOR_MODEL") or "").strip()
+                 or (mcfg.get("model") if mcfg.get("provider") == "openai-compat" else "")
+                 or (mcfg.get("openai_compat_model") or "").strip())
+    if not api_model:
+        return "⚠️ Vui lòng đặt CONT_MANA_DIRECTOR_MODEL hoặc openai_compat_model, hoặc chọn model thuộc OpenAI Compatible trong trang Models."
+    sess = _tg_session(f"director:cont-mana:{uid}")
+    lich_su = _bot_lich_su(sess)
+    lich_su.append({"role": "user", "content": text})
+    _bot_cat_lich_su(lich_su)
+    del lich_su[:-15]
+    messages = [{"role": "system", "content": director.system_prompt()}, *lich_su]
+
+    async def scoped_progress(message):
+        if progress:
+            await progress(message)
+
+    with chatbot_scope.bind(["cont-mana-exec"]):
+        tools, route = await mcp_hub.discover_all("full", for_bot=True)
+        out, errors = await _bot_doc_stream(
+            engine.openai_compat_chat_with_mcp(api_key, api_model, messages, "off", tools, route),
+            progress=scoped_progress, runtime_trace=context_runtime.current_trace(),
+            prov="openai-compat", api_model=api_model)
+        if not out:
+            return "⚠️ Chưa lấy được dữ liệu Cont Mana. Anh/chị vui lòng thử lại."
+        out = director.format_mobile(channel_context.strip_control_blocks(out), title="").strip()
+        return str(_bot_ket(out, lich_su)["text"])
+
+
 def restart_telegram():
     """Bật lại bot theo cấu hình settings.telegram (tắt bot cũ nếu có)."""
     global _TG_BOT
@@ -25743,7 +25817,9 @@ def restart_telegram():
     if t.get("enabled") and t.get("token"):
         # `_tg_owner_*`: the shared turn and commands, plus talking to an agent (`@<agent>`, /agent).
         _TG_BOT = TelegramBot(t["token"], t.get("chat_id", ""), _tg_owner_answer, _tg_owner_command, _tg_callback,
-                              download_dir=_tg_inbox_dir, stt_fn=_stt_nghe, precheck_fn=_tg_owner_precheck)
+                              download_dir=_tg_inbox_dir, stt_fn=_stt_nghe, precheck_fn=_tg_owner_precheck,
+                              director_shared=True, director_answer_fn=_tg_director_answer,
+                              director_reset_fn=_tg_director_reset)
         _TG_BOT.start()
         return True
     return False
@@ -25971,6 +26047,7 @@ async def chatbots_create(name: str = Form(...), agent_slug: str = Form(...),
                           icon: str = Form(""), token: str = Form(""),
                           bot_username: str = Form(""), handoff_to: str = Form(""),
                           nguon_tra_loi: str = Form(""), muc_quyen: str = Form(""),
+                          allowed_mcp_ids: str = Form("null"),
                           groups: str = Form(""), reply_when: str = Form(""),
                           audience: str = Form(""), people: str = Form(""),
                           channel: str = Form(""), xac_nhan_rui_ro: str = Form(""),
@@ -25981,6 +26058,10 @@ async def chatbots_create(name: str = Form(...), agent_slug: str = Form(...),
                           nhan_ket_ban: str = Form(""), skip_labels: str = Form("")):
     # Bot sống TRONG một brain: Agent nó dùng và tài liệu nó đọc là cùng một chỗ. Nhận cả hai
     # tên tham số và tự bù cho nhau, nên người gọi chỉ cần gửi một cái.
+    try:
+        scope_ids = chatbot_store.clean_allowed_mcp_ids(json.loads(allowed_mcp_ids))
+    except (ValueError, TypeError):
+        return JSONResponse({"ok": False, "error": "Invalid allowed_mcp_ids JSON list"}, status_code=400)
     br = (brain or agent_brain or "").strip()
     ack = str(xac_nhan_rui_ro).strip() not in ("", "0", "false")
     ack_nl = str(xac_nhan_ngoai_le).strip() not in ("", "0", "false")
@@ -25988,6 +26069,7 @@ async def chatbots_create(name: str = Form(...), agent_slug: str = Form(...),
     if chan is not None:
         return chan
     bid, err = chatbot_store.create_bot({
+        "allowed_mcp_ids": scope_ids,
         "name": name, "agent_slug": agent_slug, "agent_brain": br, "brain": br,
         "icon": icon, "token": token, "bot_username": bot_username, "handoff_to": handoff_to,
         "nguon_tra_loi": nguon_tra_loi, "muc_quyen": muc_quyen, "xac_nhan_rui_ro": ack,
@@ -26039,6 +26121,12 @@ def _rp_sau_khi_luu(bot_id: str) -> None:
 @app.post("/chatbots/{bot_id}/update")
 async def chatbots_update(bot_id: str, request: Request):
     form = dict(await request.form())
+    if "allowed_mcp_ids" in form:
+        try:
+            form["allowed_mcp_ids"] = chatbot_store.clean_allowed_mcp_ids(json.loads(form["allowed_mcp_ids"]))
+        except (ValueError, TypeError):
+            return JSONResponse({"ok": False, "error": "Invalid allowed_mcp_ids JSON list"}, status_code=400)
+
     # Giữ hai trường brain luôn bằng nhau: Agent và tài liệu của bot ở cùng một chỗ. Sửa lệch
     # được thì bot trỏ vào Agent nằm ngoài brain nó đọc, và không có gì báo.
     br = (form.get("brain") or form.get("agent_brain") or "").strip()
@@ -30120,3 +30208,19 @@ async def plan_limits_get(goi: int = 0):
                "grok": plan_limits.ten_goi(grok_k.get("plan") or ""), "agy": ""}
     return {"claude": d.get("claude"), "codex": d.get("codex"), "grok": d.get("grok"), "agy": d.get("agy"),
             "plan": co_goi, "ten_goi": ten, "nguong": {"canh_bao": plan_limits.CANH_BAO, "sat": plan_limits.SAT}}
+
+
+_cont_mana_scheduler_task = None
+
+@app.on_event("startup")
+async def _start_cont_mana_director_scheduler():
+    global _cont_mana_scheduler_task
+    import cont_mana_director_bot as director
+    if director.whitelist():
+        _cont_mana_scheduler_task = asyncio.create_task(director.scheduler())
+
+@app.on_event("shutdown")
+async def _stop_cont_mana_director_scheduler():
+    if _cont_mana_scheduler_task:
+        _cont_mana_scheduler_task.cancel()
+        await asyncio.gather(_cont_mana_scheduler_task, return_exceptions=True)

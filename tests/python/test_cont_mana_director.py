@@ -4,6 +4,7 @@ import ast
 import asyncio
 import json
 import importlib
+import re
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -33,6 +34,76 @@ def isolated(tmp_path, monkeypatch):
 
 def run(coro):
     return asyncio.run(coro)
+
+
+@pytest.mark.parametrize("commands", [director.COMMANDS, director.OWNER_MENU_COMMANDS])
+def test_director_command_objects(commands):
+    assert isinstance(commands, list) and commands
+    for command in commands:
+        assert isinstance(command, dict)
+        assert set(command) == {"command", "description"}
+        assert re.fullmatch(r"[a-z0-9_]{1,32}", command["command"])
+        assert isinstance(command["description"], str)
+        assert 3 <= len(command["description"]) <= 256
+    assert len({c["command"] for c in commands}) == len(commands)
+    reports = ["menu", "briefing", "cashflow", "debts", "stock", "shipping", "expiring", "kpi", "settings"]
+    assert [c["command"] for c in director.OWNER_MENU_COMMANDS] == reports + ["cm"]
+    assert [c["command"] for c in director.COMMANDS] == ["start"] + reports + ["reset"]
+
+
+@pytest.mark.parametrize("chat_id", ["5968416708", ""])
+def test_shared_per_chat_command_menus(chat_id, monkeypatch):
+    from telegram_bot import TelegramBot
+    monkeypatch.setenv("CONT_MANA_DIRECTOR_TELEGRAM_USER_IDS", "999,5968416708")
+    bot = TelegramBot("fake", chat_id, AsyncMock(), director_shared=True)
+    client = SimpleNamespace(post=AsyncMock(return_value=Mock(json=lambda: {"ok": True})))
+    run(bot._day_menu_lenh(client))
+    payloads = [call.kwargs["json"] for call in client.post.await_args_list]
+    assert all(call.args[0] == bot._url("setMyCommands") for call in client.post.await_args_list)
+    assert payloads[:3] == [
+        {"commands": bot.commands},
+        {"commands": bot.commands, "scope": {"type": "all_private_chats"}},
+        {"commands": bot.commands, "scope": {"type": "all_group_chats"}},
+    ]
+    assert [p["scope"]["chat_id"] for p in payloads[3:]] == [5968416708, 999]
+    owner_menu, director_menu = [p["commands"] for p in payloads[3:]]
+    if chat_id:
+        names = {c["command"] for c in director.OWNER_MENU_COMMANDS}
+        assert owner_menu == director.OWNER_MENU_COMMANDS + [
+            c for c in bot.commands if isinstance(c, dict) and c.get("command") not in names]
+        assert len({c["command"] for c in owner_menu}) == len(owner_menu)
+    else:
+        assert owner_menu == director.COMMANDS
+    assert director_menu == director.COMMANDS
+    assert not {"brain", "status", "cli"} & {c["command"] for c in director_menu}
+    assert bot.loi_menu_lenh == ""
+
+
+@pytest.mark.parametrize("failure,reason", [
+    ({"ok": False, "description": "rejected"}, "rejected"),
+    (None, "HTTP 503"),
+    (RuntimeError("offline"), "RuntimeError: offline"),
+])
+def test_shared_per_chat_command_errors(failure, reason, monkeypatch):
+    from telegram_bot import TelegramBot
+    monkeypatch.setenv("CONT_MANA_DIRECTOR_TELEGRAM_USER_IDS", "101,202")
+    bot = TelegramBot("fake", "101", AsyncMock(), director_shared=True)
+    success = Mock(json=lambda: {"ok": True})
+    failed = failure if isinstance(failure, Exception) else Mock(json=lambda: failure, status_code=503)
+    client = SimpleNamespace(post=AsyncMock(side_effect=[success, success, success, failed, success]))
+    run(bot._day_menu_lenh(client))
+    assert f"chat:101: {reason}" in bot.loi_menu_lenh
+    assert client.post.await_count == 5
+
+
+def test_command_menus_without_director_sharing(monkeypatch):
+    from telegram_bot import TelegramBot
+    monkeypatch.setattr(director, "whitelist", Mock(side_effect=AssertionError("must not inspect director")))
+    bot = TelegramBot("fake", "101", AsyncMock())
+    client = SimpleNamespace(post=AsyncMock(return_value=Mock(json=lambda: {"ok": True})))
+    run(bot._day_menu_lenh(client))
+    assert client.post.await_count == 3
+    assert bot.loi_menu_lenh == ""
 
 
 def test_store_scope_roundtrip(tmp_path, monkeypatch):

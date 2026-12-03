@@ -34,7 +34,23 @@ MENU = [("💰 Tiền về hôm nay", "cashflow"), ("⚠️ Nợ quá hạn", "d
         ("📄 HĐ sắp hết hạn", "expiring"), ("📊 Tổng quan tháng", "kpi")]
 DRILL = [("Top 10 nợ quá hạn", "top_debts"), ("Đơn lỗ cước", "loss_shipping"),
          ("Cont trống >30 ngày", "idle_stock"), ("⚙️ Bật/tắt thông báo", "settings")]
-COMMANDS = [(x, x) for x in ("start", "menu", *list(REPORTS)[:7], "settings", "reset")]
+OWNER_MENU_COMMANDS = [
+    {"command": "menu", "description": "Bảng 6 nút báo cáo Container Á Châu"},
+    {"command": "briefing", "description": "Điểm tin điều hành tổng hợp"},
+    {"command": "cashflow", "description": "Tiền về & dòng tiền hôm nay"},
+    {"command": "debts", "description": "Công nợ quá hạn"},
+    {"command": "stock", "description": "Tồn kho & tỷ lệ lấp đầy container"},
+    {"command": "shipping", "description": "Cước xe & đơn lỗ cước"},
+    {"command": "expiring", "description": "Hợp đồng sắp hết hạn"},
+    {"command": "kpi", "description": "Báo giá & KPI kinh doanh tháng"},
+    {"command": "settings", "description": "Bật/tắt thông báo sáng & giao dịch lớn"},
+    {"command": "cm", "description": "Hỏi AI Container Á Châu (/cm <câu hỏi>)"},
+]
+COMMANDS = [
+    {"command": "start", "description": "Mở trợ lý Ban Giám đốc Container Á Châu"},
+    *[c for c in OWNER_MENU_COMMANDS if c["command"] != "cm"],
+    {"command": "reset", "description": "Bắt đầu cuộc trò chuyện mới"},
+]
 
 
 SHARED_OWNER_COMMANDS = {"menu", "briefing", "cashflow", "debts", "stock", "shipping", "expiring", "kpi", "settings"}

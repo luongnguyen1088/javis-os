@@ -355,6 +355,25 @@ class TelegramBot(HangLuot):
                     loi.append(f"{ten}: {d.get('description') or f'HTTP {r.status_code}'}")
             except Exception as e:
                 loi.append(f"{ten}: {type(e).__name__}: {e}")
+        if getattr(self, "director_shared", False):
+            import cont_mana_director_bot as director
+            for uid in sorted(director.whitelist()):
+                is_owner = (uid in self.chat_ids) if self.chat_ids else False
+                if is_owner:
+                    owner_names = {x["command"] for x in director.OWNER_MENU_COMMANDS}
+                    cmds = list(director.OWNER_MENU_COMMANDS) + [
+                        c for c in self.commands
+                        if isinstance(c, dict) and c.get("command") not in owner_names]
+                else:
+                    cmds = list(director.COMMANDS)
+                try:
+                    r = await client.post(self._url("setMyCommands"), json={
+                        "commands": cmds, "scope": {"type": "chat", "chat_id": int(uid)}})
+                    d = r.json() or {}
+                    if not d.get("ok"):
+                        loi.append(f"chat:{uid}: {d.get('description') or f'HTTP {r.status_code}'}")
+                except Exception as e:
+                    loi.append(f"chat:{uid}: {type(e).__name__}: {e}")
         if loi:
             self.loi_menu_lenh = localefmt.chu(
                 "Không đặt được menu lệnh / trên Telegram (" + "; ".join(loi) + "). "
